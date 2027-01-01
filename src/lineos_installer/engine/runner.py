@@ -20,7 +20,9 @@ class CommandError(RuntimeError):
 class Runner:
     """Runs external commands as argument lists. Never uses a shell.
 
-    dry_run defaults to True: nothing executes unless a caller turns it off.
+    dry_run defaults to True: state-changing commands do not execute unless
+    a caller turns dry_run off. Commands marked read_only=True only inspect
+    the system, so they run even in dry-run mode.
     secrets are scrubbed from everything written to logs or error messages.
     """
 
@@ -39,12 +41,13 @@ class Runner:
         *,
         stdin: str | None = None,
         check: bool = True,
+        read_only: bool = False,
     ) -> str:
         if not argv or not all(isinstance(a, str) for a in argv):
             raise ValueError("argv must be a non-empty sequence of strings")
 
         shown = self.redact(" ".join(argv))
-        if self.dry_run:
+        if self.dry_run and not read_only:
             log.info("[dry-run] %s", shown)
             return ""
 
