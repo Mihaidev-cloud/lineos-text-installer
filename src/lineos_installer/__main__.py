@@ -3,16 +3,40 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
+from pathlib import Path
 
 from . import __version__
-from .engine.disks import list_disks
-from .engine.layout import LayoutError, basic_layout, partition_path, sgdisk_commands
+from .engine.disks import Disk, list_disks
+from .engine.layout import LayoutError, PlannedPartition, basic_layout, partition_path, sgdisk_commands
+from .engine.logging_setup import setup_logging
+from .engine.partition import EFI_MOUNT, MOUNT_ROOT, build_prepare_plan, format_commands
 from .engine.runner import CommandError, Runner
-from .engine.safety import SafetyError
+from .engine.safety import MountTracker, SafetyError, require_disk_confirmation
+
+LOG_PATH = Path("/tmp/lineos-installer.log")
 
 
-def _print_disks(runner: Runner) -> int:
-    disks = list_disks(runner)
+def _find_disk(device: str) -> Disk | None:
+    for d in list_disks(Runner()):
+        if d.path == device:
+            return d
+    return None
+
+
+def _show_plan(device: str, layout: list[PlannedPartition]) -> None:
+    print("Partition plan:")
+    for part in layout:
+        size = f"{part.size_mib} MiB" if part.size_mib else "rest of disk"
+        print(f"  {partition_path(device, part.number):<18} {size:<16} {part.label:<6} mounted at {part.mountpoint}")
+    print("\nCommands that will run:")
+    for cmd in sgdisk_commands(device, layout):
+        print("  " + shlex.join(cmd))
+    for cmd in format_commands(device, layout):
+        print("  " + shlex.join(cmd))
+
+
+def _print_disks() -> int:
+    disks = list_disks(Runner())
     if not disks:
         print("No disks found.")
         return 0
@@ -26,43 +50,74 @@ def _print_disks(runner: Runner) -> int:
     return 0
 
 
-def _print_plan(runner: Runner, device: str) -> int:
-    disks = {d.path: d for d in list_disks(runner)}
-    if device not in disks:
+def _print_plan(device: str) -> int:
+    disk = _find_disk(device)
+    if disk is None:
         print(f"error: {device} is not a whole disk on this system", file=sys.stderr)
         return 1
-    layout = basic_layout(disks[device])
-    print("DRY RUN: nothing will be changed. Partition plan:")
-    for part in layout:
-        size = f"{part.size_mib} MiB" if part.size_mib else "rest of disk"
-        print(f"  {partition_path(device, part.number):<18} {size:<16} {part.label:<6} mounted at {part.mountpoint}")
-    print("\nCommands that would run:")
-    for cmd in sgdisk_commands(device, layout):
-        print("  " + shlex.join(cmd))
+    layout = basic_layout(disk)
+    print("DRY RUN: nothing will be changed.")
+    _show_plan(device, layout)
+    return 0
+
+
+def _execute(device: str) -> int:
+    if not sys.stdin.isatty():
+        raise SafetyError("--execute needs an interactive terminal so you can type the device name.")
+
+    disk = _find_disk(device)
+    if disk is None:
+        print(f"error: {device} is not a whole disk on this system", file=sys.stderr)
+        return 1
+    layout = basic_layout(disk)
+
+    _show_plan(device, layout)
+    print(f"\nWARNING: every file on {device} will be ERASED.")
+    try:
+        typed = input(f"Type {device} to confirm: ")
+    except (EOFError, KeyboardInterrupt):
+        print("\nAborted. Nothing was changed.")
+        return 1
+    require_disk_confirmation(device, typed)
+
+    setup_logging(LOG_PATH)
+    runner = Runner(dry_run=False)
+    tracker = MountTracker(runner)
+    plan = build_prepare_plan(runner, tracker, disk, layout)
+
+    print(f"\nRunning. Log: {LOG_PATH}")
+    with tracker:
+        plan.run(on_update=lambda s: print(f"  [{s.status:<7}] {s.name}"))
+    print("Done. Partitions created and formatted; mounts cleaned up.")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="lineos-installer",
-        description="Terminal installer. Phase 2a: read-only disk discovery and planning.",
+        description="Terminal installer. Phase 2: disk discovery, planning and (with --execute) preparation.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--list-disks", action="store_true", help="list whole disks (read-only)")
     parser.add_argument("--plan", metavar="DEVICE", help="show the partition plan for DEVICE (dry-run)")
+    parser.add_argument("--execute", metavar="DEVICE",
+                        help="ERASE and prepare DEVICE after you type its name to confirm")
     args = parser.parse_args(argv)
 
-    runner = Runner(dry_run=True)
     try:
         if args.list_disks:
-            return _print_disks(runner)
+            return _print_disks()
         if args.plan:
-            return _print_plan(runner, args.plan)
+            return _print_plan(args.plan)
+        if args.execute:
+            return _execute(args.execute)
     except (LayoutError, SafetyError, CommandError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        if LOG_PATH.exists():
+            print(f"See the log for details: {LOG_PATH}", file=sys.stderr)
         return 1
 
-    print("lineos-installer Phase 2a: use --list-disks or --plan DEVICE. Nothing has been changed.")
+    print("lineos-installer Phase 2: use --list-disks, --plan DEVICE, or --execute DEVICE.")
     return 0
 
 
