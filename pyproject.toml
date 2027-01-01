@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+ui = ["textual>=0.80"]
 
 [project.scripts]
 lineos-installer = "lineos_installer.__main__:main"
