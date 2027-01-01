@@ -1,0 +1,21 @@
+from __future__ import annotations
+
+import argparse
+
+from . import __version__
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="lineos-installer",
+        description="Terminal installer (Phase 1: engine only, no system changes).",
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.parse_args(argv)
+
+    print("lineos-installer Phase 1: engine only. Nothing has been changed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
