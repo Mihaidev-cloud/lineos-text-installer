@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .configure import build_configure_plan
+from .config import InstallConfig
 from .disks import Disk
 from .layout import PlannedPartition
 from .packages import package_list
@@ -36,10 +38,12 @@ def build_install_plan(
     tracker: MountTracker,
     disk: Disk,
     layout: list[PlannedPartition],
+    cfg: InstallConfig,
     packages: list[str] | None = None,
 ) -> Plan:
     plan = build_prepare_plan(runner, tracker, disk, layout)
     pkgs = packages if packages is not None else package_list()
     plan.add(f"pacstrap {' '.join(pkgs)}", lambda: runner.run(pacstrap_argv(pkgs)))
     plan.add(f"write fstab to {FSTAB_PATH}", lambda: write_fstab(runner))
+    plan.steps.extend(build_configure_plan(runner, cfg).steps)
     return plan
