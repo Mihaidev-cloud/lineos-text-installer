@@ -44,7 +44,7 @@ def format_commands(
 
 def btrfs_create_subvolumes(runner: Runner, tracker: MountTracker, root_dev: str) -> None:
     """Mount the raw btrfs volume briefly, create the subvolumes, then unmount it."""
-    tracker.mount(root_dev, BTRFS_TOP)
+    tracker.mount(root_dev, BTRFS_TOP, fstype="btrfs")
     for name in BTRFS_SUBVOLUMES:
         runner.run(["btrfs", "subvolume", "create", f"{BTRFS_TOP}/{name}"])
     tracker.unmount(BTRFS_TOP)
@@ -70,6 +70,10 @@ def build_prepare_plan(
     add_command(["udevadm", "settle"])
     for cmd in format_commands(dev, layout, root_fs):
         add_command(cmd)
+    # Formatting changes the partitions' signatures. Let udev and the kernel catch up
+    # before anything tries to mount them.
+    add_command(["partprobe", dev])
+    add_command(["udevadm", "settle"])
 
     root = next(p for p in layout if p.label == "root")
     esp = next(p for p in layout if p.label == "EFI")
@@ -80,13 +84,13 @@ def build_prepare_plan(
         plan.add("create btrfs subvolumes @ and @home",
                  lambda: btrfs_create_subvolumes(runner, tracker, root_dev))
         plan.add(f"mount {root_dev} (subvol @) at {MOUNT_ROOT}",
-                 lambda: tracker.mount(root_dev, MOUNT_ROOT, "subvol=@"))
+                 lambda: tracker.mount(root_dev, MOUNT_ROOT, options="subvol=@", fstype="btrfs"))
         plan.add(f"mount {root_dev} (subvol @home) at {HOME_MOUNT}",
-                 lambda: tracker.mount(root_dev, HOME_MOUNT, "subvol=@home"))
+                 lambda: tracker.mount(root_dev, HOME_MOUNT, options="subvol=@home", fstype="btrfs"))
     else:
         plan.add(f"mount {root_dev} at {MOUNT_ROOT}",
-                 lambda: tracker.mount(root_dev, MOUNT_ROOT))
+                 lambda: tracker.mount(root_dev, MOUNT_ROOT, fstype=root_fs))
 
     plan.add(f"mount {esp_dev} at {EFI_MOUNT}",
-             lambda: tracker.mount(esp_dev, EFI_MOUNT))
+             lambda: tracker.mount(esp_dev, EFI_MOUNT, fstype="vfat"))
     return plan

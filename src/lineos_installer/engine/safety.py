@@ -37,10 +37,18 @@ class MountTracker:
         self.runner = runner
         self._mounted: list[str] = []
 
-    def mount(self, device: str, target: str, options: str | None = None) -> None:
+    def mount(
+        self,
+        device: str,
+        target: str,
+        options: str | None = None,
+        fstype: str | None = None,
+    ) -> None:
         validate_device_path(device)
         self.runner.run(["mkdir", "-p", target])
         argv = ["mount"]
+        if fstype:
+            argv += ["-t", fstype]   # explicit type: the kernel must not guess right after mkfs
         if options:
             argv += ["-o", options]
         argv += [device, target]

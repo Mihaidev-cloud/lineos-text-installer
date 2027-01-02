@@ -8,6 +8,7 @@ GIB = 1024**3
 
 class Recorder:
     def __init__(self):
+        self.dry_run = True
         self.calls = []
 
     def run(self, argv, **kwargs):
@@ -30,8 +31,7 @@ def test_format_commands_for_basic_layout():
 def test_order_is_partition_then_format_then_mount_then_unmount():
     rec = Recorder()
     tracker = MountTracker(rec)
-    layout = basic_layout(disk())
-    plan = build_prepare_plan(rec, tracker, disk(), layout)
+    plan = build_prepare_plan(rec, tracker, disk(), basic_layout(disk()))
     with tracker:
         plan.run()
 
@@ -45,10 +45,23 @@ def test_order_is_partition_then_format_then_mount_then_unmount():
     assert umounts == [EFI_MOUNT, MOUNT_ROOT]
 
 
-def test_mounts_target_the_right_partitions():
+def test_mounts_use_explicit_filesystem_types():
     rec = Recorder()
     tracker = MountTracker(rec)
     plan = build_prepare_plan(rec, tracker, disk(), basic_layout(disk()))
     plan.run()
     mounts = [c for c in rec.calls if c[0] == "mount"]
-    assert mounts == [["mount", "/dev/sdb2", MOUNT_ROOT], ["mount", "/dev/sdb1", EFI_MOUNT]]
+    assert mounts == [
+        ["mount", "-t", "ext4", "/dev/sdb2", MOUNT_ROOT],
+        ["mount", "-t", "vfat", "/dev/sdb1", EFI_MOUNT],
+    ]
+
+
+def test_formatting_is_followed_by_a_settle_before_mounting():
+    rec = Recorder()
+    plan = build_prepare_plan(rec, MountTracker(rec), disk(), basic_layout(disk()))
+    plan.run()
+    names = [c[0] for c in rec.calls]
+    last_mkfs = max(i for i, n in enumerate(names) if n.startswith("mkfs"))
+    first_mount = names.index("mount")
+    assert "udevadm" in names[last_mkfs:first_mount]

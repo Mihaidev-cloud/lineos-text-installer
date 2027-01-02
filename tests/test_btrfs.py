@@ -39,12 +39,13 @@ def test_btrfs_subvolumes_are_created_before_they_are_mounted():
     tracker = MountTracker(rec)
     build_prepare_plan(rec, tracker, disk(), basic_layout(disk()), root_fs="btrfs").run()
     calls = rec.calls
+    top_mount = calls.index(["mount", "-t", "btrfs", "/dev/sdb2", "/run/lineos-btrfs"])
     create_at = calls.index(["btrfs", "subvolume", "create", "/run/lineos-btrfs/@"])
     top_unmount = calls.index(["umount", "/run/lineos-btrfs"])
-    root_mount = calls.index(["mount", "-o", "subvol=@", "/dev/sdb2", "/mnt"])
-    home_mount = calls.index(["mount", "-o", "subvol=@home", "/dev/sdb2", "/mnt/home"])
-    assert create_at < top_unmount < root_mount < home_mount
-    assert ["mount", "/dev/sdb1", "/mnt/boot/efi"] in calls
+    root_mount = calls.index(["mount", "-t", "btrfs", "-o", "subvol=@", "/dev/sdb2", "/mnt"])
+    home_mount = calls.index(["mount", "-t", "btrfs", "-o", "subvol=@home", "/dev/sdb2", "/mnt/home"])
+    assert top_mount < create_at < top_unmount < root_mount < home_mount
+    assert ["mount", "-t", "vfat", "/dev/sdb1", "/mnt/boot/efi"] in calls
 
 
 def test_unmount_stops_tracking_the_target():
@@ -85,10 +86,21 @@ def test_btrfs_root_adds_module_and_rebuilds_initramfs():
     assert ["arch-chroot", "/mnt", "mkinitcpio", "-P"] in rec.calls
 
 
-def test_ext4_root_does_not_touch_the_initramfs():
+def test_ext4_root_does_not_touch_the_initramfs_or_grub_rootflags():
     rec = Recorder()
     build_configure_plan(rec, cfg(), root_fs="ext4").run()
-    assert not any("mkinitcpio" in c for c in rec.calls)
+    assert not any("mkinitcpio" in " ".join(c) for c in rec.calls)
+    assert not any("rootflags" in " ".join(c) for c in rec.calls)
+
+
+def test_btrfs_root_sets_rootflags_before_grub_mkconfig():
+    rec = Recorder()
+    build_configure_plan(rec, cfg(), root_fs="btrfs").run()
+    joined = [" ".join(c) for c in rec.calls]
+    flag = next(i for i, c in enumerate(joined) if "rootflags=subvol=@" in c)
+    mkconfig = next(i for i, c in enumerate(joined) if "grub-mkconfig" in c)
+    grub_installed = next(i for i, c in enumerate(joined) if "pacman -S" in c and "grub" in c)
+    assert grub_installed < flag < mkconfig
 
 
 def test_install_plan_adds_swapfile_steps():
