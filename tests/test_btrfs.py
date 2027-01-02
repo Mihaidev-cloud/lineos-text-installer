@@ -93,14 +93,11 @@ def test_ext4_root_does_not_touch_the_initramfs_or_grub_rootflags():
     assert not any("rootflags" in " ".join(c) for c in rec.calls)
 
 
-def test_btrfs_root_sets_rootflags_before_grub_mkconfig():
+def test_grub_defaults_are_not_rewritten():
+    # grub-mkconfig adds rootflags for btrfs itself; the installer must not overwrite the cmdline.
     rec = Recorder()
     build_configure_plan(rec, cfg(), root_fs="btrfs").run()
-    joined = [" ".join(c) for c in rec.calls]
-    flag = next(i for i, c in enumerate(joined) if "rootflags=subvol=@" in c)
-    mkconfig = next(i for i, c in enumerate(joined) if "grub-mkconfig" in c)
-    grub_installed = next(i for i, c in enumerate(joined) if "pacman -S" in c and "grub" in c)
-    assert grub_installed < flag < mkconfig
+    assert not any("/etc/default/grub" in " ".join(c) for c in rec.calls)
 
 
 def test_install_plan_adds_swapfile_steps():

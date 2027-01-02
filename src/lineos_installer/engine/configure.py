@@ -71,17 +71,6 @@ def _add_initramfs_module(runner: Runner, module: str) -> None:
         raise RuntimeError(f"could not add {module} to MODULES in {conf}")
 
 
-def _set_grub_rootflags(runner: Runner) -> None:
-    """Tell the kernel that root is the @ subvolume. Without this, a btrfs root
-    boots into the top-level volume, which has no system files."""
-    conf = target("/etc/default/grub")
-    runner.run(["sed", "-i",
-                r's/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="rootflags=subvol=@"/',
-                str(conf)])
-    if not runner.dry_run and "rootflags=subvol=@" not in conf.read_text(encoding="utf-8"):
-        raise RuntimeError(f"could not set rootflags=subvol=@ in {conf}")
-
-
 def build_configure_plan(runner: Runner, cfg: InstallConfig, root_fs: str = "ext4") -> Plan:
     cfg.validate()
     plan = Plan()
@@ -96,9 +85,6 @@ def build_configure_plan(runner: Runner, cfg: InstallConfig, root_fs: str = "ext
         plan.add(f"add {root_fs} to initramfs modules", lambda: _add_initramfs_module(runner, root_fs))
         plan.add("rebuild initramfs", lambda: runner.run(chroot("mkinitcpio", "-P")))
     for argv in grub_commands():
-        # /etc/default/grub is created by the grub package, so this must come after it is installed.
-        if argv[0] == "grub-mkconfig" and root_fs == "btrfs":
-            plan.add("set btrfs root subvolume for GRUB", lambda: _set_grub_rootflags(runner))
         plan.add(" ".join(argv[:2]) if argv[0] == "pacman" else argv[0],
                  lambda a=argv: runner.run(chroot(*a)))
     return plan
