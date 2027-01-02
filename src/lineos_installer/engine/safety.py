@@ -47,6 +47,12 @@ class MountTracker:
         self.runner.run(argv)
         self._mounted.append(target)
 
+    def unmount(self, target: str) -> None:
+        """Unmount one target now. It stays tracked if the unmount fails, so cleanup retries it."""
+        self.runner.run(["umount", target])
+        if target in self._mounted:
+            self._mounted.remove(target)
+
     def cleanup(self) -> None:
         failures: list[str] = []
         while self._mounted:

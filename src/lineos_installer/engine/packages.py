@@ -4,6 +4,13 @@ from pathlib import Path
 
 BASE_PACKAGES = ["base", "linux", "linux-firmware", "networkmanager", "sudo", "nano"]
 
+# Userspace tools the installed system needs to manage its root filesystem.
+FILESYSTEM_PACKAGES = {
+    "ext4": [],
+    "xfs": ["xfsprogs"],
+    "btrfs": ["btrfs-progs"],
+}
+
 MICROCODE = {
     "GenuineIntel": "intel-ucode",
     "AuthenticAMD": "amd-ucode",
@@ -23,8 +30,8 @@ def detect_microcode(cpuinfo: Path = Path("/proc/cpuinfo")) -> str | None:
     return None
 
 
-def package_list(cpuinfo: Path = Path("/proc/cpuinfo")) -> list[str]:
-    packages = list(BASE_PACKAGES)
+def package_list(cpuinfo: Path = Path("/proc/cpuinfo"), root_fs: str = "ext4") -> list[str]:
+    packages = list(BASE_PACKAGES) + FILESYSTEM_PACKAGES[root_fs]
     microcode = detect_microcode(cpuinfo)
     if microcode:
         packages.append(microcode)

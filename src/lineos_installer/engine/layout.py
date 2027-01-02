@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from .disks import MIN_DISK_BYTES, Disk
 from .safety import validate_device_path
 
-ROOT_FILESYSTEMS = ("ext4", "xfs")
+ROOT_FILESYSTEMS = ("ext4", "xfs", "btrfs")
 MIN_ESP_MIB, MAX_ESP_MIB = 256, 2048
 MAX_SWAP_MIB = 32 * 1024
 
@@ -27,7 +27,8 @@ class PlannedPartition:
 class LayoutOptions:
     esp_mib: int = 512
     root_fs: str = "ext4"
-    swap_mib: int = 0     # 0 means no swap partition
+    swap_mib: int = 0       # swap partition; 0 = none
+    swap_file_mib: int = 0  # swap file on root; 0 = none
 
 
 def partition_path(disk: str, number: int) -> str:
@@ -48,6 +49,10 @@ def advanced_layout(disk: Disk, opts: LayoutOptions) -> list[PlannedPartition]:
         raise LayoutError(f"Root filesystem must be one of: {', '.join(ROOT_FILESYSTEMS)}.")
     if not 0 <= opts.swap_mib <= MAX_SWAP_MIB:
         raise LayoutError(f"Swap must be between 0 and {MAX_SWAP_MIB} MiB.")
+    if not 0 <= opts.swap_file_mib <= MAX_SWAP_MIB:
+        raise LayoutError(f"Swap file must be between 0 and {MAX_SWAP_MIB} MiB.")
+    if opts.swap_mib and opts.swap_file_mib:
+        raise LayoutError("Choose a swap partition or a swap file, not both.")
 
     parts = [PlannedPartition(1, opts.esp_mib, "ef00", "EFI", "/boot/efi")]
     number = 2
@@ -59,7 +64,7 @@ def advanced_layout(disk: Disk, opts: LayoutOptions) -> list[PlannedPartition]:
 
 
 def basic_layout(disk: Disk, esp_mib: int = 512) -> list[PlannedPartition]:
-    """Basic mode: one EFI System Partition plus one ext4 root using the rest."""
+    """Basic mode: one EFI System Partition plus one root using the rest."""
     return advanced_layout(disk, LayoutOptions(esp_mib=esp_mib))
 
 

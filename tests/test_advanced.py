@@ -49,7 +49,7 @@ def test_xfs_root_and_swap_format_commands():
 
 def test_unknown_root_filesystem_is_refused():
     with pytest.raises(LayoutError):
-        advanced_layout(disk(), LayoutOptions(root_fs="btrfs"))
+        advanced_layout(disk(), LayoutOptions(root_fs="zfs"))
 
 
 def test_out_of_range_values_are_refused():

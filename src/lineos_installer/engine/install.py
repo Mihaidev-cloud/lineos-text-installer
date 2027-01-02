@@ -16,6 +16,8 @@ from .safety import MountTracker
 log = logging.getLogger("lineos.install")
 
 FSTAB_PATH = Path(MOUNT_ROOT) / "etc" / "fstab"
+SWAPFILE_PATH = Path(MOUNT_ROOT) / "swapfile"
+SWAPFILE_FSTAB_ENTRY = "/swapfile none swap defaults 0 0"
 
 
 def pacstrap_argv(packages: list[str]) -> list[str]:
@@ -46,6 +48,25 @@ def append_swap_fstab(runner: Runner, dev: str, fstab_path: Path = FSTAB_PATH) -
     log.info("added swap %s to %s", dev, fstab_path)
 
 
+def create_swapfile(runner: Runner, size_mib: int, root_fs: str, path: Path = SWAPFILE_PATH) -> None:
+    if root_fs == "btrfs":
+        # btrfs needs its own tool: a plain fallocate file is not usable as swap on btrfs.
+        runner.run(["btrfs", "filesystem", "mkswapfile", "--size", f"{size_mib}M", str(path)])
+    else:
+        runner.run(["fallocate", "-l", f"{size_mib}M", str(path)])
+        runner.run(["mkswap", str(path)])
+    runner.run(["chmod", "600", str(path)])
+
+
+def append_swapfile_fstab(runner: Runner, fstab_path: Path = FSTAB_PATH) -> None:
+    if runner.dry_run:
+        log.info("[dry-run] would add %s to %s", SWAPFILE_FSTAB_ENTRY, fstab_path)
+        return
+    with fstab_path.open("a", encoding="utf-8") as f:
+        f.write(SWAPFILE_FSTAB_ENTRY + "\n")
+    log.info("added swap file to %s", fstab_path)
+
+
 def build_install_plan(
     runner: Runner,
     tracker: MountTracker,
@@ -54,14 +75,19 @@ def build_install_plan(
     cfg: InstallConfig,
     packages: list[str] | None = None,
     root_fs: str = "ext4",
+    swapfile_mib: int = 0,
 ) -> Plan:
     plan = build_prepare_plan(runner, tracker, disk, layout, root_fs)
-    pkgs = packages if packages is not None else package_list()
+    pkgs = packages if packages is not None else package_list(root_fs=root_fs)
     plan.add(f"pacstrap {' '.join(pkgs)}", lambda: runner.run(pacstrap_argv(pkgs)))
     plan.add(f"write fstab to {FSTAB_PATH}", lambda: write_fstab(runner))
     for part in layout:
         if part.label == "swap":
             dev = partition_path(disk.path, part.number)
             plan.add(f"add swap {dev} to fstab", lambda d=dev: append_swap_fstab(runner, d))
-    plan.steps.extend(build_configure_plan(runner, cfg).steps)
+    if swapfile_mib:
+        plan.add(f"create {swapfile_mib} MiB swap file",
+                 lambda: create_swapfile(runner, swapfile_mib, root_fs))
+        plan.add("add swap file to fstab", lambda: append_swapfile_fstab(runner))
+    plan.steps.extend(build_configure_plan(runner, cfg, root_fs).steps)
     return plan

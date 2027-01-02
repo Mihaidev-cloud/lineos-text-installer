@@ -11,7 +11,7 @@ from .engine.bootloader import require_uefi
 from .engine.config import InstallConfig
 from .engine.disks import Disk, list_disks
 from .engine.install import FSTAB_PATH, build_install_plan, pacstrap_argv
-from .engine.layout import LayoutError, PlannedPartition, basic_layout, partition_path, sgdisk_commands
+from .engine.layout import LayoutError, LayoutOptions, advanced_layout, partition_path, sgdisk_commands
 from .engine.logging_setup import setup_logging
 from .engine.packages import package_list
 from .engine.partition import MOUNT_ROOT, build_prepare_plan, format_commands
@@ -28,19 +28,33 @@ def _find_disk(device: str) -> Disk | None:
     return None
 
 
-def _show_plan(device: str, layout: list[PlannedPartition], cfg: InstallConfig | None) -> None:
+def _layout_options(args) -> LayoutOptions:
+    return LayoutOptions(
+        esp_mib=args.esp,
+        root_fs=args.fs,
+        swap_mib=args.swap,
+        swap_file_mib=args.swapfile,
+    )
+
+
+def _show_plan(device: str, layout, opts: LayoutOptions, cfg: InstallConfig | None = None) -> None:
     print("Partitions and filesystems:")
     for part in layout:
         size = f"{part.size_mib} MiB" if part.size_mib else "rest of disk"
         print(f"  {partition_path(device, part.number):<18} {size:<16} {part.label:<6} mounted at {part.mountpoint}")
-    for cmd in sgdisk_commands(device, layout) + format_commands(device, layout):
+    for cmd in sgdisk_commands(device, layout) + format_commands(device, layout, opts.root_fs):
         print("  " + shlex.join(cmd))
+    if opts.root_fs == "btrfs":
+        print("  btrfs subvolumes: @ -> /, @home -> /home")
+
+    pkgs = package_list(root_fs=opts.root_fs)
+    print("\nBase system:")
+    print("  packages: " + " ".join(pkgs))
+    print("  " + shlex.join(pacstrap_argv(pkgs)))
+    print(f"  genfstab -U {MOUNT_ROOT} > {FSTAB_PATH}")
+    if opts.swap_file_mib:
+        print(f"  swap file /swapfile, {opts.swap_file_mib} MiB")
     if cfg is not None:
-        pkgs = package_list()
-        print("\nBase system:")
-        print("  packages: " + " ".join(pkgs))
-        print("  " + shlex.join(pacstrap_argv(pkgs)))
-        print(f"  genfstab -U {MOUNT_ROOT} > {FSTAB_PATH}")
         print("\nSystem setup:")
         print(f"  hostname: {cfg.hostname}   user: {cfg.username} (sudo)")
         print(f"  timezone: {cfg.timezone}   locale: {cfg.locale}   keymap: {cfg.keymap}")
@@ -62,14 +76,14 @@ def _print_disks() -> int:
     return 0
 
 
-def _print_plan(device: str) -> int:
+def _print_plan(device: str, opts: LayoutOptions) -> int:
     disk = _find_disk(device)
     if disk is None:
         print(f"error: {device} is not a whole disk on this system", file=sys.stderr)
         return 1
-    layout = basic_layout(disk)
+    layout = advanced_layout(disk, opts)
     print("DRY RUN: nothing will be changed.")
-    _show_plan(device, layout, cfg=None)
+    _show_plan(device, layout, opts)
     return 0
 
 
@@ -90,7 +104,7 @@ def _ask_config(args) -> InstallConfig:
     return cfg
 
 
-def _run(device: str, install: bool, cfg: InstallConfig | None) -> int:
+def _run(device: str, install: bool, cfg: InstallConfig | None, opts: LayoutOptions) -> int:
     if not sys.stdin.isatty():
         raise SafetyError("This needs an interactive terminal so you can type the device name.")
     if install:
@@ -100,9 +114,9 @@ def _run(device: str, install: bool, cfg: InstallConfig | None) -> int:
     if disk is None:
         print(f"error: {device} is not a whole disk on this system", file=sys.stderr)
         return 1
-    layout = basic_layout(disk)
+    layout = advanced_layout(disk, opts)
 
-    _show_plan(device, layout, cfg if install else None)
+    _show_plan(device, layout, opts, cfg if install else None)
     print(f"\nWARNING: every file on {device} will be ERASED.")
     if install:
         print("The base system will be downloaded from the internet and installed onto it.")
@@ -118,9 +132,10 @@ def _run(device: str, install: bool, cfg: InstallConfig | None) -> int:
     runner = Runner(dry_run=False, secrets=secrets)
     tracker = MountTracker(runner)
     if install:
-        plan = build_install_plan(runner, tracker, disk, layout, cfg)
+        plan = build_install_plan(runner, tracker, disk, layout, cfg,
+                                  root_fs=opts.root_fs, swapfile_mib=opts.swap_file_mib)
     else:
-        plan = build_prepare_plan(runner, tracker, disk, layout)
+        plan = build_prepare_plan(runner, tracker, disk, layout, root_fs=opts.root_fs)
 
     print(f"\nRunning. Log: {LOG_PATH}")
     print("pacstrap can take several minutes with no output here. Follow progress in another terminal with: tail -f " + str(LOG_PATH))
@@ -133,7 +148,7 @@ def _run(device: str, install: bool, cfg: InstallConfig | None) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="lineos-installer",
-        description="Terminal installer. Phase 4: disk discovery, planning, preparation, base install and system setup.",
+        description="Terminal installer. Phase 6b: btrfs subvolumes, swap file, xfs/btrfs initramfs support.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--list-disks", action="store_true", help="list whole disks (read-only)")
@@ -145,27 +160,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timezone", default="UTC", help="timezone, e.g. Europe/Bucharest (default: UTC)")
     parser.add_argument("--keymap", default="us", help="console keymap (default: us)")
     parser.add_argument("--locale", default="en_US.UTF-8", help="locale (default: en_US.UTF-8)")
+    parser.add_argument("--fs", choices=("ext4", "xfs", "btrfs"), default="ext4",
+                        help="root filesystem (default: ext4)")
+    parser.add_argument("--esp", type=int, default=512, metavar="MIB",
+                        help="EFI partition size in MiB (default: 512)")
+    parser.add_argument("--swap", type=int, default=0, metavar="MIB",
+                        help="swap partition size in MiB (default: none)")
+    parser.add_argument("--swapfile", type=int, default=0, metavar="MIB",
+                        help="swap file on root in MiB (default: none)")
     args = parser.parse_args(argv)
 
     try:
         if args.list_disks:
             return _print_disks()
         if args.plan:
-            return _print_plan(args.plan)
+            return _print_plan(args.plan, _layout_options(args))
         if args.execute:
-            return _run(args.execute, install=False, cfg=None)
+            return _run(args.execute, install=False, cfg=None, opts=_layout_options(args))
         if args.install:
             if not args.user:
                 parser.error("--install needs --user")
             cfg = _ask_config(args)
-            return _run(args.install, install=True, cfg=cfg)
+            return _run(args.install, install=True, cfg=cfg, opts=_layout_options(args))
     except (LayoutError, SafetyError, CommandError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         if LOG_PATH.exists():
             print(f"See the log for details: {LOG_PATH}", file=sys.stderr)
         return 1
 
-    print("lineos-installer Phase 4: use --list-disks, --plan, --execute or --install with a DEVICE.")
+    print("lineos-installer Phase 6b: use --list-disks, --plan, --execute or --install with a DEVICE.")
     return 0
 
 

@@ -10,10 +10,14 @@ from .safety import MountTracker
 
 MOUNT_ROOT = "/mnt"
 EFI_MOUNT = "/mnt/boot/efi"
+HOME_MOUNT = "/mnt/home"
+BTRFS_TOP = "/run/lineos-btrfs"   # temporary mount of the raw btrfs volume
+BTRFS_SUBVOLUMES = ("@", "@home")
 
 ROOT_MKFS = {
     "ext4": ["mkfs.ext4", "-F", "-L", "root"],
     "xfs": ["mkfs.xfs", "-f", "-L", "root"],
+    "btrfs": ["mkfs.btrfs", "-f", "-L", "root"],
 }
 
 
@@ -36,6 +40,14 @@ def format_commands(
         else:
             raise ValueError(f"no filesystem defined for partition label {part.label!r}")
     return commands
+
+
+def btrfs_create_subvolumes(runner: Runner, tracker: MountTracker, root_dev: str) -> None:
+    """Mount the raw btrfs volume briefly, create the subvolumes, then unmount it."""
+    tracker.mount(root_dev, BTRFS_TOP)
+    for name in BTRFS_SUBVOLUMES:
+        runner.run(["btrfs", "subvolume", "create", f"{BTRFS_TOP}/{name}"])
+    tracker.unmount(BTRFS_TOP)
 
 
 def build_prepare_plan(
@@ -64,8 +76,17 @@ def build_prepare_plan(
     root_dev = partition_path(dev, root.number)
     esp_dev = partition_path(dev, esp.number)
 
-    plan.add(f"mount {root_dev} at {MOUNT_ROOT}",
-             lambda: tracker.mount(root_dev, MOUNT_ROOT))
+    if root_fs == "btrfs":
+        plan.add("create btrfs subvolumes @ and @home",
+                 lambda: btrfs_create_subvolumes(runner, tracker, root_dev))
+        plan.add(f"mount {root_dev} (subvol @) at {MOUNT_ROOT}",
+                 lambda: tracker.mount(root_dev, MOUNT_ROOT, "subvol=@"))
+        plan.add(f"mount {root_dev} (subvol @home) at {HOME_MOUNT}",
+                 lambda: tracker.mount(root_dev, HOME_MOUNT, "subvol=@home"))
+    else:
+        plan.add(f"mount {root_dev} at {MOUNT_ROOT}",
+                 lambda: tracker.mount(root_dev, MOUNT_ROOT))
+
     plan.add(f"mount {esp_dev} at {EFI_MOUNT}",
              lambda: tracker.mount(esp_dev, EFI_MOUNT))
     return plan

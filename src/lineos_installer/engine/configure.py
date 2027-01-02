@@ -11,6 +11,10 @@ from .runner import Runner
 
 log = logging.getLogger("lineos.configure")
 
+# Root filesystems whose driver must be in the initramfs. mkinitcpio's autodetection
+# reads the live ISO's hardware, so it cannot be trusted to add these for the target.
+INITRAMFS_MODULES = {"btrfs", "xfs"}
+
 
 def chroot(*argv: str) -> list[str]:
     return ["arch-chroot", MOUNT_ROOT, *argv]
@@ -60,7 +64,14 @@ def _enable_sudo(runner: Runner) -> None:
     runner.run(chroot("visudo", "-c"))   # refuse to continue if sudoers is broken
 
 
-def build_configure_plan(runner: Runner, cfg: InstallConfig) -> Plan:
+def _add_initramfs_module(runner: Runner, module: str) -> None:
+    conf = target("/etc/mkinitcpio.conf")
+    runner.run(["sed", "-i", f"s/^MODULES=()/MODULES=({module})/", str(conf)])
+    if not runner.dry_run and f"MODULES=({module})" not in conf.read_text(encoding="utf-8"):
+        raise RuntimeError(f"could not add {module} to MODULES in {conf}")
+
+
+def build_configure_plan(runner: Runner, cfg: InstallConfig, root_fs: str = "ext4") -> Plan:
     cfg.validate()
     plan = Plan()
     plan.add("set hostname", lambda: write_file(runner, "/etc/hostname", cfg.hostname + "\n"))
@@ -70,6 +81,9 @@ def build_configure_plan(runner: Runner, cfg: InstallConfig) -> Plan:
     plan.add(f"create user {cfg.username}", lambda: _create_user(runner, cfg))
     plan.add("enable sudo for wheel", lambda: _enable_sudo(runner))
     plan.add("enable NetworkManager", lambda: runner.run(chroot("systemctl", "enable", "NetworkManager.service")))
+    if root_fs in INITRAMFS_MODULES:
+        plan.add(f"add {root_fs} to initramfs modules", lambda: _add_initramfs_module(runner, root_fs))
+        plan.add("rebuild initramfs", lambda: runner.run(chroot("mkinitcpio", "-P")))
     for argv in grub_commands():
         plan.add(" ".join(argv[:2]) if argv[0] == "pacman" else argv[0],
                  lambda a=argv: runner.run(chroot(*a)))
