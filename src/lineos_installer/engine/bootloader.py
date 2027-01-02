@@ -25,6 +25,7 @@ def grub_commands() -> list[list[str]]:
             "--efi-directory=/boot/efi",
             f"--bootloader-id={BOOTLOADER_ID}",
             "--recheck",
+            "--removable",  # also writes EFI/BOOT/BOOTX64.EFI, which firmware boots without a saved entry
         ],
         ["grub-mkconfig", "-o", "/boot/grub/grub.cfg"],
     ]
