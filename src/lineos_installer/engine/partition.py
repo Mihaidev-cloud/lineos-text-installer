@@ -11,15 +11,28 @@ from .safety import MountTracker
 MOUNT_ROOT = "/mnt"
 EFI_MOUNT = "/mnt/boot/efi"
 
+ROOT_MKFS = {
+    "ext4": ["mkfs.ext4", "-F", "-L", "root"],
+    "xfs": ["mkfs.xfs", "-f", "-L", "root"],
+}
 
-def format_commands(disk_path: str, layout: list[PlannedPartition]) -> list[list[str]]:
+
+def format_commands(
+    disk_path: str,
+    layout: list[PlannedPartition],
+    root_fs: str = "ext4",
+) -> list[list[str]]:
+    if root_fs not in ROOT_MKFS:
+        raise ValueError(f"unsupported root filesystem: {root_fs}")
     commands: list[list[str]] = []
     for part in layout:
         dev = partition_path(disk_path, part.number)
         if part.label == "EFI":
             commands.append(["mkfs.fat", "-F32", "-n", "EFI", dev])
+        elif part.label == "swap":
+            commands.append(["mkswap", "-L", "swap", dev])
         elif part.label == "root":
-            commands.append(["mkfs.ext4", "-F", "-L", "root", dev])
+            commands.append([*ROOT_MKFS[root_fs], dev])
         else:
             raise ValueError(f"no filesystem defined for partition label {part.label!r}")
     return commands
@@ -30,6 +43,7 @@ def build_prepare_plan(
     tracker: MountTracker,
     disk: Disk,
     layout: list[PlannedPartition],
+    root_fs: str = "ext4",
 ) -> Plan:
     dev = disk.path
     plan = Plan()
@@ -42,7 +56,7 @@ def build_prepare_plan(
         add_command(cmd)
     add_command(["partprobe", dev])
     add_command(["udevadm", "settle"])
-    for cmd in format_commands(dev, layout):
+    for cmd in format_commands(dev, layout, root_fs):
         add_command(cmd)
 
     root = next(p for p in layout if p.label == "root")
