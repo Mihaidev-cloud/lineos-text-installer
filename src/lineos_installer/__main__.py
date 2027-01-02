@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .report import write_report
 from .engine.bootloader import require_uefi
 from .engine.config import InstallConfig
 from .engine.disks import Disk, list_disks
@@ -181,9 +182,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="swap partition size in MiB (default: none)")
     parser.add_argument("--swapfile", type=int, default=0, metavar="MIB",
                         help="swap file on root in MiB (default: none)")
+    parser.add_argument("--report", nargs="?", const="lineos-report.md", metavar="PATH",
+                        help="write a compatibility report for sharing (read-only)")
     args = parser.parse_args(argv)
 
     try:
+        if args.report is not None:
+            path = write_report(args.report)
+            print(f"Report written to {path}")
+            return 0
         if args.list_disks:
             return _print_disks()
         if args.plan:
