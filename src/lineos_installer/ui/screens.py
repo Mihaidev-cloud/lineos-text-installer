@@ -3,11 +3,24 @@ from __future__ import annotations
 from rich.text import Text
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Header, Input, Label, OptionList, RichLog, Static
+from textual.widgets import (
+    Button, Footer, Header, Input, Label, OptionList, RadioButton, RadioSet, RichLog, Static,
+)
 from textual.widgets.option_list import Option
 
 from ..engine import session
 from ..engine.config import ConfigError, InstallConfig
+from ..engine.layout import LayoutError, LayoutOptions, advanced_layout
+
+
+def layout_text(opts: LayoutOptions) -> str:
+    if opts.swap_mib:
+        swap = f"swap partition {opts.swap_mib} MiB"
+    elif opts.swap_file_mib:
+        swap = f"swap file {opts.swap_file_mib} MiB"
+    else:
+        swap = "no swap"
+    return f"Layout: EFI {opts.esp_mib} MiB, root {opts.root_fs}, {swap}"
 
 
 class WelcomeScreen(Screen):
@@ -67,6 +80,7 @@ class DiskScreen(Screen):
         if disk is None:
             return
         self.app.disk = disk
+        self.app.opts = LayoutOptions()   # a new disk starts from the default layout
         self.app.push_screen(SystemScreen())
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -97,11 +111,16 @@ class SystemScreen(Screen):
             yield Input(value="us", id="keymap")
             yield Label("Locale")
             yield Input(value="en_US.UTF-8", id="locale")
+            yield Static("", id="layout_summary")
             yield Static("", id="error", classes="error")
             with Horizontal(classes="buttons"):
+                yield Button("Layout options", id="layout")
                 yield Button("Continue", id="continue", variant="primary")
                 yield Button("Back", id="back")
         yield Footer()
+
+    def on_screen_resume(self) -> None:
+        self.query_one("#layout_summary", Static).update(Text(layout_text(self.app.opts)))
 
     def _value(self, widget_id: str) -> str:
         return self.query_one(f"#{widget_id}", Input).value
@@ -112,6 +131,8 @@ class SystemScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "continue":
             self._continue()
+        elif event.button.id == "layout":
+            self.app.push_screen(AdvancedScreen())
         else:
             self.action_back()
 
@@ -132,11 +153,88 @@ class SystemScreen(Screen):
         )
         try:
             cfg.validate()
-        except ConfigError as exc:
-            error.update(Text("\n".join(exc.errors)))
+            advanced_layout(self.app.disk, self.app.opts)
+        except (ConfigError, LayoutError, ValueError) as exc:
+            errors = exc.errors if isinstance(exc, ConfigError) else [str(exc)]
+            error.update(Text("\n".join(errors)))
             return
         self.app.cfg = cfg
         self.app.push_screen(SummaryScreen())
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class AdvancedScreen(Screen):
+    BINDINGS = [("escape", "back", "Back")]
+
+    def compose(self):
+        current = self.app.opts
+        yield Header()
+        with VerticalScroll(id="box"):
+            yield Static("Disk layout", classes="title")
+            yield Label("EFI partition size in MiB (256-2048)")
+            yield Input(value=str(current.esp_mib), id="esp")
+            yield Label("Root filesystem")
+            yield RadioSet(
+                RadioButton("ext4", value=current.root_fs == "ext4", id="fs-ext4"),
+                RadioButton("xfs", value=current.root_fs == "xfs", id="fs-xfs"),
+                RadioButton("btrfs (@ and @home subvolumes)", value=current.root_fs == "btrfs", id="fs-btrfs"),
+                id="fs",
+            )
+            yield Label("Swap")
+            yield RadioSet(
+                RadioButton("No swap", value=not (current.swap_mib or current.swap_file_mib), id="sw-none"),
+                RadioButton("Swap partition", value=bool(current.swap_mib), id="sw-part"),
+                RadioButton("Swap file on root", value=bool(current.swap_file_mib), id="sw-file"),
+                id="swap",
+            )
+            yield Label("Swap size in MiB (used if swap is chosen)")
+            yield Input(value=str(current.swap_mib or current.swap_file_mib or 1024), id="swap_mib")
+            yield Static("", id="error", classes="error")
+            with Horizontal(classes="buttons"):
+                yield Button("Save", id="save", variant="primary")
+                yield Button("Back", id="back")
+        yield Footer()
+
+    def _text(self, widget_id: str) -> str:
+        return self.query_one(f"#{widget_id}", Input).value.strip()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save":
+            self._save()
+        else:
+            self.action_back()
+
+    def _save(self) -> None:
+        error = self.query_one("#error", Static)
+        try:
+            esp = int(self._text("esp"))
+            size = int(self._text("swap_mib"))
+        except ValueError:
+            error.update(Text("Sizes must be whole numbers of MiB."))
+            return
+
+        fs_button = self.query_one("#fs", RadioSet).pressed_button
+        swap_button = self.query_one("#swap", RadioSet).pressed_button
+        if fs_button is None or swap_button is None:
+            error.update(Text("Choose a filesystem and a swap option."))
+            return
+
+        swap_kind = swap_button.id
+        opts = LayoutOptions(
+            esp_mib=esp,
+            root_fs=fs_button.id.removeprefix("fs-"),
+            swap_mib=size if swap_kind == "sw-part" else 0,
+            swap_file_mib=size if swap_kind == "sw-file" else 0,
+        )
+        try:
+            advanced_layout(self.app.disk, opts)
+        except ValueError as exc:
+            error.update(Text(str(exc)))
+            return
+        self.app.opts = opts
+        self.app.pop_screen()
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -156,7 +254,7 @@ class SummaryScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        lines = session.preview_lines(self.app.disk, self.app.cfg)
+        lines = session.preview_lines(self.app.disk, self.app.cfg, self.app.opts)
         self.query_one("#summary", Static).update(Text("\n".join(lines)))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -230,7 +328,10 @@ class ProgressScreen(Screen):
     def _work(self) -> None:
         # Runs in a worker thread. UI updates go back through call_from_thread.
         try:
-            session.execute(self.app.disk, self.app.cfg, self.app.disk.path, self._from_worker)
+            session.execute(
+                self.app.disk, self.app.cfg, self.app.disk.path,
+                self._from_worker, self.app.opts,
+            )
         except Exception as exc:
             self.app.call_from_thread(self._finish, exc)
         else:
