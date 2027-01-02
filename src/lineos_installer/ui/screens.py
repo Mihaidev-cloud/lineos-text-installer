@@ -11,6 +11,7 @@ from textual.widgets.option_list import Option
 from ..engine import session
 from ..engine.config import ConfigError, InstallConfig
 from ..engine.layout import LayoutError, LayoutOptions, advanced_layout
+from ..engine.preflight import WARN, blocking
 
 
 def layout_text(opts: LayoutOptions) -> str:
@@ -81,7 +82,19 @@ class DiskScreen(Screen):
             return
         self.app.disk = disk
         self.app.opts = LayoutOptions()   # a new disk starts from the default layout
-        self.app.push_screen(SystemScreen())
+        try:
+            findings = session.preflight(disk)
+        except Exception as exc:
+            self.query_one("#error", Static).update(Text(f"Could not check this disk: {exc}"))
+            return
+        stops = blocking(findings)
+        if stops:
+            self.query_one("#error", Static).update(Text("\n".join(f.message for f in stops)))
+            return
+        if any(f.level == WARN for f in findings):
+            self.app.push_screen(PreflightScreen(findings))
+        else:
+            self.app.push_screen(SystemScreen())
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.action_back()
@@ -359,3 +372,30 @@ class ProgressScreen(Screen):
 
     def action_refuse(self) -> None:
         self.notify("Install in progress. Wait for it to finish.", severity="warning")
+
+
+class PreflightScreen(Screen):
+    BINDINGS = [("escape", "back", "Back")]
+
+    def __init__(self, findings) -> None:
+        super().__init__()
+        self.findings = findings
+
+    def compose(self):
+        yield Header()
+        with VerticalScroll(id="box"):
+            yield Static("Before you continue", classes="title")
+            yield Static(Text("\n\n".join(f"{f.level.upper()}: {f.message}" for f in self.findings)))
+            with Horizontal(classes="buttons"):
+                yield Button("Continue", id="continue", variant="primary")
+                yield Button("Back", id="back")
+        yield Footer()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "continue":
+            self.app.switch_screen(SystemScreen())
+        else:
+            self.action_back()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()

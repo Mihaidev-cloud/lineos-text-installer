@@ -15,7 +15,8 @@ from .packages import package_list
 from .partition import MOUNT_ROOT, format_commands
 from .plan import Step
 from .runner import Runner
-from .safety import MountTracker, require_disk_confirmation
+from .safety import MountTracker, SafetyError, require_disk_confirmation
+from .preflight import blocking, run_preflight
 
 LOG_PATH = Path("/tmp/lineos-installer.log")
 _log_ready = False
@@ -82,6 +83,9 @@ def execute(
     opts = opts or LayoutOptions()
     require_disk_confirmation(disk.path, typed)
     require_uefi()
+    stops = blocking(run_preflight(Runner(), disk))
+    if stops:
+        raise SafetyError('preflight stopped the install: ' + '; '.join(f.message for f in stops))
     layout = advanced_layout(disk, opts)
 
     secrets = (cfg.password,)
@@ -97,3 +101,7 @@ def execute(
     )
     with tracker:
         plan.run(on_update=on_update)
+
+
+def preflight(disk: Disk):
+    return run_preflight(Runner(), disk)

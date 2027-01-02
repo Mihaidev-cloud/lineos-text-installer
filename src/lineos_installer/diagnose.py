@@ -13,28 +13,7 @@ from .engine.disks import list_disks
 from .engine.packages import detect_microcode
 from .engine.runner import CommandError, Runner
 
-EFI_SYSFS = Path("/sys/firmware/efi")
-
-
-def firmware_mode(efi: Path = EFI_SYSFS) -> str:
-    return "UEFI" if efi.exists() else "BIOS (legacy): this installer cannot boot here"
-
-
-def secure_boot_state(efi: Path = EFI_SYSFS) -> str:
-    """Secure Boot is the last byte of its EFI variable: 1 = enabled, 0 = disabled."""
-    vars_dir = efi / "efivars"
-    if not vars_dir.exists():
-        return "unknown"
-    files = sorted(vars_dir.glob("SecureBoot-*"))
-    if not files:
-        return "unknown"
-    try:
-        data = files[0].read_bytes()
-    except OSError:
-        return "unknown"
-    if len(data) < 5:
-        return "unknown"
-    return "enabled" if data[-1] == 1 else "disabled"
+from .engine.firmware import EFI_SYSFS, firmware_mode, secure_boot_state  # noqa: F401
 
 
 def sata_messages(runner: Runner) -> list[str]:

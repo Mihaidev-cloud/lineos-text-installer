@@ -17,6 +17,7 @@ from .engine.packages import package_list
 from .engine.partition import MOUNT_ROOT, build_prepare_plan, format_commands
 from .engine.runner import CommandError, Runner
 from .engine.safety import MountTracker, SafetyError, require_disk_confirmation
+from .engine.preflight import blocking, run_preflight
 
 LOG_PATH = Path("/tmp/lineos-installer.log")
 
@@ -76,6 +77,12 @@ def _print_disks() -> int:
     return 0
 
 
+def _print_findings(findings) -> None:
+    print("\nPreflight:")
+    for f in findings:
+        print(f"  [{f.level}] {f.message}")
+
+
 def _print_plan(device: str, opts: LayoutOptions) -> int:
     disk = _find_disk(device)
     if disk is None:
@@ -84,6 +91,7 @@ def _print_plan(device: str, opts: LayoutOptions) -> int:
     layout = advanced_layout(disk, opts)
     print("DRY RUN: nothing will be changed.")
     _show_plan(device, layout, opts)
+    _print_findings(run_preflight(Runner(), disk))
     return 0
 
 
@@ -117,6 +125,11 @@ def _run(device: str, install: bool, cfg: InstallConfig | None, opts: LayoutOpti
     layout = advanced_layout(disk, opts)
 
     _show_plan(device, layout, opts, cfg if install else None)
+    findings = run_preflight(Runner(), disk)
+    _print_findings(findings)
+    if blocking(findings):
+        print("\nInstall stopped by preflight. Nothing was changed.", file=sys.stderr)
+        return 1
     print(f"\nWARNING: every file on {device} will be ERASED.")
     if install:
         print("The base system will be downloaded from the internet and installed onto it.")
