@@ -12,6 +12,8 @@ from .partition import MOUNT_ROOT, build_prepare_plan
 from .plan import Plan
 from .runner import Runner
 from .safety import MountTracker
+from .boot_entry import register_boot_entry
+from .verify import verify_boot_files
 
 log = logging.getLogger("lineos.install")
 
@@ -90,4 +92,10 @@ def build_install_plan(
                  lambda: create_swapfile(runner, swapfile_mib, root_fs))
         plan.add("add swap file to fstab", lambda: append_swapfile_fstab(runner))
     plan.steps.extend(build_configure_plan(runner, cfg, root_fs).steps)
+    esp = next(p for p in layout if p.label == "EFI")
+    # Verify before the unmount, so a broken boot fails the install instead of the first reboot.
+    plan.add("verify boot files",
+             lambda: None if runner.dry_run else verify_boot_files(Path(MOUNT_ROOT), root_fs))
+    plan.add("register UEFI boot entry",
+             lambda: None if runner.dry_run else register_boot_entry(runner, disk.path, esp.number))
     return plan
