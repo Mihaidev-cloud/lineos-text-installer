@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 from .configure import build_configure_plan
@@ -69,6 +70,26 @@ def append_swapfile_fstab(runner: Runner, fstab_path: Path = FSTAB_PATH) -> None
     log.info("added swap file to %s", fstab_path)
 
 
+LIVE_LOG_PATH = Path("/tmp/lineos-installer.log")
+INSTALLED_LOG_PATH = Path(MOUNT_ROOT) / "var" / "log" / "lineos-install.log"
+
+
+def save_install_log(runner: Runner, source: Path = LIVE_LOG_PATH,
+                     dest: Path = INSTALLED_LOG_PATH) -> None:
+    """Copy the install log onto the new system, so it survives the first reboot.
+    Not fatal: the install itself has already succeeded at this point."""
+    if runner.dry_run:
+        log.info("[dry-run] would save %s to %s", source, dest)
+        return
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+    except OSError as exc:
+        log.warning("could not save the install log to %s: %s", dest, exc)
+        return
+    log.info("saved install log to %s", dest)
+
+
 def build_install_plan(
     runner: Runner,
     tracker: MountTracker,
@@ -98,4 +119,6 @@ def build_install_plan(
              lambda: None if runner.dry_run else verify_boot_files(Path(MOUNT_ROOT), root_fs))
     plan.add("register UEFI boot entry",
              lambda: None if runner.dry_run else register_boot_entry(runner, disk.path, esp.number))
+    plan.add(f"save install log to {INSTALLED_LOG_PATH}",
+             lambda: save_install_log(runner, LIVE_LOG_PATH, INSTALLED_LOG_PATH))
     return plan

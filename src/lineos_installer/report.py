@@ -9,12 +9,16 @@ from pathlib import Path
 
 from .engine.disks import list_disks
 from .engine.firmware import EFI_SYSFS, firmware_mode, secure_boot_state
+from .engine.install import LIVE_LOG_PATH
 from .engine.packages import GPU_CLASSES, read_lspci
 from .engine.runner import Runner
 
 DMI = Path("/sys/class/dmi/id")
 CPUINFO = Path("/proc/cpuinfo")
-INSTALL_LOG = Path("/tmp/lineos-installer.log")
+# Written by the installer onto the new system, so it survives a reboot.
+SAVED_LOG = Path("/var/log/lineos-install.log")
+# Checked in this order: the live session's copy first, then the saved one.
+INSTALL_LOGS = (LIVE_LOG_PATH, SAVED_LOG)
 LOG_KEYWORDS = ("boot entry", "verify", "boot verification", "preflight", "failed", "error")
 LOG_LINES = 30
 
@@ -74,17 +78,23 @@ def disk_lines(runner: Runner) -> list[str]:
     return [f"{d.path}  {d.size_bytes / 1024**3:.1f} GiB  {d.model or '-'}" for d in disks]
 
 
-def install_log_lines(log: Path = INSTALL_LOG) -> list[str]:
+def install_log_lines(logs: tuple[Path, ...] | Path = INSTALL_LOGS) -> list[str]:
+    if isinstance(logs, Path):
+        logs = (logs,)
+    source = next((p for p in logs if p.exists()), None)
+    if source is None:
+        return ["no install log found on this machine. A new install saves it to "
+                "/var/log/lineos-install.log, and before a reboot it is also in "
+                "/tmp/lineos-installer.log."]
     try:
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ["no install log found. Run the report on the live ISO before rebooting, "
-                "or the install steps will be missing."]
+        lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return [f"could not read {source}: {exc}"]
     hits = [
         line for line in lines
         if any(k in line.lower() for k in LOG_KEYWORDS) and "create user" not in line.lower()
     ]
-    return hits[-LOG_LINES:] or ["install log has no boot, verify or error lines"]
+    return [f"source: {source}"] + (hits[-LOG_LINES:] or ["install log has no boot, verify or error lines"])
 
 
 def build_report(
@@ -93,7 +103,7 @@ def build_report(
     dmi: Path = DMI,
     cpuinfo: Path = CPUINFO,
     efi: Path = EFI_SYSFS,
-    log: Path = INSTALL_LOG,
+    logs: tuple[Path, ...] = INSTALL_LOGS,
 ) -> str:
     if lspci_text is None:
         lspci_text = read_lspci()
@@ -125,7 +135,7 @@ def build_report(
         "",
         "## Install log (boot, verify and error lines)",
         "```",
-        *install_log_lines(log),
+        *install_log_lines(logs),
         "```",
         "",
         CHECKLIST,
